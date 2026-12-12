@@ -19,3 +19,138 @@ jobs:
         with:
           name: autorailgun-jar
           path: build/libs/*.jar
+cd /home/claude/autorailgun-client && cat > src/main/java/com/autorailgun/AutoRailgunClient.java <<'EOF'
+package com.autorailgun;
+
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import java.io.OutputStream;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Properties;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.BowItem;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Auto Railgun (client side only).
+ *
+ * Hold right click with a normal bow. When the bow has been drawn for RELEASE_AT_TICKS
+ * the mod releases it, and because you are still holding right click the game starts
+ * drawing again by itself. Result: arrows keep coming without clicking.
+ *
+ * Commands (client only, never sent to the server):
+ *   /autobow                 turn ON / OFF
+ *   /autobow speed <3-20>    ticks of draw before release (20 = full power, 1 per second;
+ *                            smaller = faster but weaker arrows)
+ */
+public class AutoRailgunClient implements ClientModInitializer {
+	public static final String MOD_ID = "autorailgun";
+	public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
+
+	private static final int MIN_TICKS = 3;   // below this the bow does not shoot at all
+	private static final int MAX_TICKS = 20;  // 20 ticks = full power
+
+	/** Default draw time before release. Change the command in game, or this number. */
+	private static int releaseAtTicks = 10;
+	private static boolean enabled = true;
+
+	@Override
+	public void onInitializeClient() {
+		loadConfig();
+
+		ClientTickEvents.END_CLIENT_TICK.register(AutoRailgunClient::onTick);
+
+		ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
+				dispatcher.register(ClientCommandManager.literal("autobow")
+						.executes(context -> {
+							enabled = !enabled;
+							saveConfig();
+							context.getSource().sendFeedback(Component.literal(
+									"Auto Railgun: " + (enabled ? "ON" : "OFF")
+											+ " (speed " + releaseAtTicks + ")"));
+							return 1;
+						})
+						.then(ClientCommandManager.literal("speed")
+								.executes(context -> {
+									context.getSource().sendFeedback(Component.literal(
+											"Auto Railgun speed: " + releaseAtTicks
+													+ " ticks (use /autobow speed " + MIN_TICKS + "-" + MAX_TICKS + ")"));
+									return 1;
+								})
+								.then(ClientCommandManager.argument("ticks",
+												IntegerArgumentType.integer(MIN_TICKS, MAX_TICKS))
+										.executes(context -> {
+											releaseAtTicks = IntegerArgumentType.getInteger(context, "ticks");
+											saveConfig();
+											context.getSource().sendFeedback(Component.literal(
+													"Auto Railgun speed set to " + releaseAtTicks + " ticks"
+															+ (releaseAtTicks >= 20 ? " (full power)" : " (weaker, faster)")));
+											return 1;
+										})))));
+
+		LOGGER.info("[Auto Railgun] Loaded! Hold right click with a bow. /autobow and /autobow speed <{}-{}>",
+				MIN_TICKS, MAX_TICKS);
+	}
+
+	private static void onTick(Minecraft mc) {
+		if (!enabled) return;
+		LocalPlayer player = mc.player;
+		if (player == null || mc.gameMode == null || mc.screen != null) return;
+
+		// only while you are physically holding right click
+		if (!mc.options.keyUse.isDown()) return;
+		if (!player.isUsingItem()) return;
+		if (!(player.getUseItem().getItem() instanceof BowItem)) return;
+
+		if (player.getTicksUsingItem() >= releaseAtTicks) {
+			mc.gameMode.releaseUsingItem(player);
+			// keyUse is still held, so the game starts drawing the bow again on its own
+		}
+	}
+
+	// ---- tiny config file so your settings survive restarts: config/autorailgun.properties ----
+
+	private static Path configFile() {
+		return FabricLoader.getInstance().getConfigDir().resolve("autorailgun.properties");
+	}
+
+	private static void loadConfig() {
+		try {
+			Path file = configFile();
+			if (!Files.exists(file)) return;
+			Properties props = new Properties();
+			try (InputStream in = Files.newInputStream(file)) {
+				props.load(in);
+			}
+			int t = Integer.parseInt(props.getProperty("speed", String.valueOf(releaseAtTicks)).trim());
+			releaseAtTicks = Math.max(MIN_TICKS, Math.min(MAX_TICKS, t));
+			enabled = Boolean.parseBoolean(props.getProperty("enabled", "true").trim());
+		} catch (Exception e) {
+			LOGGER.warn("[Auto Railgun] Could not read config, using defaults", e);
+		}
+	}
+
+	private static void saveConfig() {
+		try {
+			Properties props = new Properties();
+			props.setProperty("speed", String.valueOf(releaseAtTicks));
+			props.setProperty("enabled", String.valueOf(enabled));
+			try (OutputStream out = Files.newOutputStream(configFile())) {
+				props.store(out, "Auto Railgun: speed = draw ticks before release (3-20, 20 = full power)");
+			}
+		} catch (Exception e) {
+			LOGGER.warn("[Auto Railgun] Could not save config", e);
+		}
+	}
+}
+EOF
+cd /home/claude && rm -f /mnt/user-data/outputs/*.zip autorailgun-client-fabric-1.21.11.zip && zip -qr autorailgun-client-fabric-1.21.11.zip autorailgun-client && cp autorailgun-client-fabric-1.21.11.zip /mnt/user-data/outputs/ && ls /mnt/user-data/outputs
